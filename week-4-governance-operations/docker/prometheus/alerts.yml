@@ -1,0 +1,35 @@
+groups:
+  - name: ecom-dp
+    rules:
+      - alert: ClickstreamConsumerLag
+        expr: sum by (consumergroup) (kafka_consumergroup_lag{topic="shop.clickstream.v1"}) > 10000
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.consumergroup }} is {{ $value }} messages behind on clickstream"
+      - alert: ClickstreamDeadLetters
+        expr: increase(kafka_topic_partition_current_offset{topic="shop.clickstream.dlq"}[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Events are being routed to shop.clickstream.dlq"
+      - alert: FlinkCheckpointFailing
+        expr: increase(flink_jobmanager_job_numberOfFailedCheckpoints[10m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Flink job {{ $labels.job_name }} failed checkpoints"
+      - alert: FlinkJobRestarting
+        expr: increase(flink_jobmanager_job_numRestarts[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Flink job {{ $labels.job_name }} restarted"
+      - alert: AirflowTaskFailures
+        expr: increase(airflow_ti_failures[30m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Airflow task failures in the last 30 minutes"
+      - alert: ShopApiErrors
+        expr: sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "shop-api 5xx ratio above 5%"

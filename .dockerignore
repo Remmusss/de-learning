@@ -1,0 +1,14 @@
+.git
+.venv
+.env
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.terraform
+**/.build
+**/target
+**/dbt_packages
+**/logs
+**/docs
+**/infra

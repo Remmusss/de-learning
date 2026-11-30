@@ -1,0 +1,64 @@
+services:
+  airflow:
+    environment:
+      PYTHONPATH: /opt/airflow/dags/week3:/opt/week4/activation/src
+      AIRFLOW__METRICS__STATSD_ON: "true"
+      AIRFLOW__METRICS__STATSD_HOST: statsd-exporter
+      AIRFLOW__METRICS__STATSD_PORT: "9125"
+      AIRFLOW__OPENLINEAGE__TRANSPORT: '{"type": "http", "url": "http://marquez:5000"}'
+      AIRFLOW__OPENLINEAGE__NAMESPACE: ecom-dp
+    volumes:
+      - ./week-4-governance-operations/dags:/opt/airflow/dags/week4
+      - ./week-4-governance-operations/activation:/opt/week4/activation:ro
+
+  spark:
+    environment:
+      OPENLINEAGE_URL: http://marquez:5000
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    ports: ["9090:9090"]
+    volumes:
+      - ./week-4-governance-operations/docker/prometheus:/etc/prometheus:ro
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    ports: ["3000:3000"]
+    volumes:
+      - ./week-4-governance-operations/docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./week-4-governance-operations/docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    command: ["--kafka.server=kafka:9092"]
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  statsd-exporter:
+    image: prom/statsd-exporter:v0.28.0
+
+  marquez:
+    image: marquezproject/marquez:0.50.0
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      MARQUEZ_PORT: 5000
+      MARQUEZ_ADMIN_PORT: 5001
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: marquez
+      POSTGRES_USER: marquez
+      POSTGRES_PASSWORD: marquez
+    ports: ["5000:5000", "5001:5001"]
+
+  marquez-web:
+    image: marquezproject/marquez-web:0.50.0
+    depends_on: [marquez]
+    environment:
+      MARQUEZ_HOST: marquez
+      MARQUEZ_PORT: 5000
+      WEB_PORT: 3001
+    ports: ["3001:3001"]

@@ -1,0 +1,156 @@
+version: 2
+
+models:
+  - name: dim_customer
+    description: Customer dimension, SCD type 2 built from the CDC change log (not snapshots), so every attribute change is kept.
+    columns:
+      - name: customer_sk
+        data_tests: [unique, not_null]
+      - name: email_sha256
+        description: Email is hashed; raw PII stays in silver.
+    data_tests:
+      - dbt_utils.mutually_exclusive_ranges:
+          arguments:
+            lower_bound_column: valid_from
+            upper_bound_column: valid_to
+            partition_by: customer_id
+            gaps: not_allowed
+
+  - name: dim_product
+    columns:
+      - name: product_sk
+        data_tests: [unique, not_null]
+
+  - name: dim_date
+    columns:
+      - name: date_key
+        data_tests: [unique, not_null]
+
+  - name: fct_order_items
+    columns:
+      - name: order_item_id
+        data_tests: [unique, not_null]
+      - name: customer_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_sk
+      - name: product_sk
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+      - name: line_amount_usd
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+
+  - name: fct_orders
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: total_amount_usd
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: fct_order_lifecycle
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "shipped_at is null or paid_at is null or shipped_at >= paid_at"
+
+  - name: fct_sessions
+    columns:
+      - name: session_id
+        data_tests: [unique, not_null]
+
+  - name: agg_daily_sales
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: date_day
+        data_type: date
+        data_tests: [unique, not_null]
+      - name: orders
+        data_type: bigint
+      - name: revenue_usd
+        data_type: decimal(18,2)
+      - name: avg_order_value_usd
+        data_type: decimal(18,2)
+      - name: units
+        data_type: bigint
+
+  - name: mart_customer_segments
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: segment
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [champions, loyal, new, at_risk, hibernating]
+
+unit_tests:
+  - name: rfm_quintiles_map_to_segments
+    model: mart_customer_segments
+    config:
+      enabled: "{{ target.type == 'trino' }}"
+    given:
+      - input: ref('fct_orders')
+        format: sql
+        rows: |
+          select
+              t.customer_id,
+              t.customer_id || '-' || cast(s.n as varchar) as order_id,
+              current_timestamp - interval '1' day * t.recency as ordered_at,
+              cast(t.monetary / t.freq as decimal(18, 2)) as total_amount_usd,
+              true as is_revenue
+          from (
+              values ('c1', 0, 5, 1000), ('c2', 5, 4, 800), ('c3', 30, 1, 50),
+                     ('c4', 60, 3, 300), ('c5', 90, 2, 100)
+          ) as t (customer_id, recency, freq, monetary)
+          cross join unnest(sequence(1, t.freq)) as s (n)
+      - input: ref('int_order_items_enriched')
+        format: sql
+        rows: |
+          select 'c1' as customer_id, 'p1' as product_id, current_timestamp as ordered_at,
+                 cast(10 as decimal(18, 2)) as line_amount_usd
+      - input: ref('stg_products')
+        format: sql
+        rows: |
+          select 'p1' as product_id, 'Electronics' as department, true as is_active
+    expect:
+      rows:
+        - {customer_id: c1, segment: champions, recency_days: 0, frequency: 5}
+        - {customer_id: c2, segment: champions, recency_days: 5, frequency: 4}
+        - {customer_id: c3, segment: hibernating, recency_days: 30, frequency: 1}
+        - {customer_id: c4, segment: at_risk, recency_days: 60, frequency: 3}
+        - {customer_id: c5, segment: hibernating, recency_days: 90, frequency: 2}
+
+exposures:
+  - name: admin_dashboard
+    type: dashboard
+    maturity: medium
+    url: http://localhost:5173/admin
+    owner: {name: Data Platform}
+    config:
+      enabled: "{{ target.type != 'redshift' }}"
+    depends_on:
+      - ref('agg_daily_sales')
+  - name: storefront_recommendations
+    type: application
+    maturity: medium
+    description: Reverse ETL syncs segments and recommendations into serving.customer_segments.
+    owner: {name: Data Platform}
+    config:
+      enabled: "{{ target.type != 'redshift' }}"
+    depends_on:
+      - ref('mart_customer_segments')

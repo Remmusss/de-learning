@@ -1,0 +1,36 @@
+ecom:
+  target: "{{ env_var('DBT_TARGET', 'local') }}"
+  outputs:
+    local:
+      type: trino
+      method: none
+      user: dbt
+      host: "{{ env_var('ECOM_TRINO_HOST', 'localhost') }}"
+      port: "{{ env_var('ECOM_TRINO_PORT', '8080') | int }}"
+      database: lake
+      schema: staging
+      threads: 4
+      http_scheme: http
+    athena:
+      type: athena
+      region_name: "{{ env_var('ECOM_AWS_REGION', 'ap-southeast-1') }}"
+      database: awsdatacatalog
+      schema: ecom_dp_staging
+      work_group: "{{ env_var('ECOM_ATHENA_WORKGROUP', 'ecom-dp') }}"
+      s3_staging_dir: "{{ env_var('ECOM_ATHENA_RESULTS', 's3://ecom-dp-athena-results/dbt/') }}"
+      s3_data_dir: "{{ env_var('ECOM_WAREHOUSE', 's3://ecom-dp-lakehouse/warehouse') }}/dbt/"
+      s3_data_naming: schema_table_unique
+      threads: 4
+    redshift:
+      type: redshift
+      method: iam
+      host: "{{ env_var('ECOM_REDSHIFT_HOST', 'localhost') }}"
+      port: 5439
+      dbname: dev
+      schema: marts
+      is_serverless: true
+      serverless_work_group: "{{ env_var('ECOM_REDSHIFT_WORKGROUP', 'ecom-dp') }}"
+      serverless_acct_id: "{{ env_var('ECOM_AWS_ACCOUNT_ID', '000000000000') }}"
+      region: "{{ env_var('ECOM_AWS_REGION', 'ap-southeast-1') }}"
+      user: ""
+      threads: 4

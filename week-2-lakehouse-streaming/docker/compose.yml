@@ -1,0 +1,57 @@
+x-flink-properties: &flink-properties |
+  jobmanager.rpc.address: flink-jobmanager
+  taskmanager.numberOfTaskSlots: 4
+  state.backend.type: rocksdb
+  execution.checkpointing.dir: s3://checkpoints/flink
+  s3.endpoint: http://s3:9000
+  s3.path.style.access: true
+  s3.access-key: rustfsadmin
+  s3.secret-key: rustfsadmin123
+  metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+
+services:
+  trino:
+    image: trinodb/trino:467
+    mem_limit: 3g
+    depends_on:
+      postgres: { condition: service_healthy }
+    env_file: ./week-2-lakehouse-streaming/docker/pipeline.env
+    ports: ["8080:8080"]
+    volumes:
+      - ./week-2-lakehouse-streaming/docker/trino/catalog:/etc/trino/catalog:ro
+
+  spark:
+    build: { context: ., dockerfile: week-2-lakehouse-streaming/docker/spark/Dockerfile }
+    mem_limit: 4g
+    depends_on:
+      postgres: { condition: service_healthy }
+      s3-init: { condition: service_completed_successfully }
+    env_file: ./week-2-lakehouse-streaming/docker/pipeline.env
+    environment:
+      OPENLINEAGE_URL: ${OPENLINEAGE_URL:-}
+    ports: ["15002:15002", "4040:4040"]
+    volumes:
+      - spark-checkpoints:/opt/spark/checkpoints
+
+  flink-jobmanager:
+    image: ecom-dp-flink:local
+    build: { context: ., dockerfile: week-2-lakehouse-streaming/docker/flink/Dockerfile }
+    mem_limit: 2g
+    command: jobmanager
+    env_file: ./week-2-lakehouse-streaming/docker/pipeline.env
+    environment:
+      FLINK_PROPERTIES: *flink-properties
+    ports: ["8082:8081"]
+
+  flink-taskmanager:
+    image: ecom-dp-flink:local
+    pull_policy: never
+    mem_limit: 2g
+    command: taskmanager
+    depends_on: [flink-jobmanager]
+    env_file: ./week-2-lakehouse-streaming/docker/pipeline.env
+    environment:
+      FLINK_PROPERTIES: *flink-properties
+
+volumes:
+  spark-checkpoints:

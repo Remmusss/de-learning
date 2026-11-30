@@ -1,0 +1,20 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["**/dbt_packages", "**/node_modules"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["shop_api", "simulator", "pipelines", "activation", "dags_support"]
+
+[tool.pytest.ini_options]
+testpaths = [
+    "week-1-source-ingestion/apps/shop-api/tests",
+    "week-1-source-ingestion/apps/simulator/tests",
+    "week-2-lakehouse-streaming/pipelines/tests",
+    "week-4-governance-operations/activation/tests",
+]
+markers = ["integration: needs the docker compose stack running"]
+addopts = "-m 'not integration' --import-mode=importlib"

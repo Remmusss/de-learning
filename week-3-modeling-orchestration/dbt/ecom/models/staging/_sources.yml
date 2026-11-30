@@ -1,0 +1,42 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: "{{ 'ecom_dp_silver' if target.type == 'athena' else 'silver' }}"
+    config:
+      loaded_at_field: _ingested_at
+      freshness:
+        warn_after: {count: 6, period: hour}
+        error_after: {count: 24, period: hour}
+    tables:
+      - name: customers
+        config:
+          meta: {contains_pii: true}
+      - name: addresses
+        config:
+          meta: {contains_pii: true}
+      - name: categories
+        config:
+          freshness: null
+      - name: products
+      - name: inventory
+      - name: orders
+      - name: order_items
+      - name: payments
+      - name: clickstream
+        config:
+          loaded_at_field: received_ts
+          freshness:
+            warn_after: {count: 1, period: hour}
+            error_after: {count: 6, period: hour}
+
+  - name: bronze
+    schema: "{{ 'ecom_dp_bronze' if target.type == 'athena' else 'bronze' }}"
+    tables:
+      - name: cdc_events
+      - name: fx_rates
+        config:
+          loaded_at_field: ingested_at
+          freshness:
+            warn_after: {count: 30, period: hour}
+            error_after: {count: 96, period: hour}

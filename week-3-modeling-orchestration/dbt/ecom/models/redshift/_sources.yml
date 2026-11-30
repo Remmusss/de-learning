@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: lake_marts
+    description: Glue Iceberg marts exposed to Redshift Serverless through an external (Spectrum) schema.
+    schema: lake_marts
+    config:
+      enabled: "{{ target.type == 'redshift' }}"
+    tables:
+      - name: fct_order_items
+      - name: dim_customer
+      - name: dim_product
+      - name: dim_date

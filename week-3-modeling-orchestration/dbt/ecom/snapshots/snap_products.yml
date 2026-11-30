@@ -1,0 +1,8 @@
+snapshots:
+  - name: snap_products
+    relation: ref('stg_products')
+    config:
+      unique_key: product_id
+      strategy: check
+      check_cols: [product_name, category_id, price_usd, is_active]
+      hard_deletes: invalidate

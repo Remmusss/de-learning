@@ -1,0 +1,21 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "plugin.name": "pgoutput",
+  "database.hostname": "postgres",
+  "database.port": "5432",
+  "database.user": "shop",
+  "database.password": "shop",
+  "database.dbname": "shop",
+  "topic.prefix": "shop",
+  "slot.name": "debezium_shop",
+  "publication.name": "dbz_shop",
+  "publication.autocreate.mode": "filtered",
+  "table.include.list": "public.customers,public.addresses,public.categories,public.products,public.inventory,public.orders,public.order_items,public.payments",
+  "snapshot.mode": "initial",
+  "decimal.handling.mode": "string",
+  "tombstones.on.delete": "false",
+  "heartbeat.interval.ms": "10000",
+  "topic.creation.default.replication.factor": "1",
+  "topic.creation.default.partitions": "3",
+  "topic.creation.default.retention.ms": "2592000000"
+}

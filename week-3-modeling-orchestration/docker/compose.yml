@@ -1,0 +1,26 @@
+services:
+  airflow:
+    build: { context: ., dockerfile: week-3-modeling-orchestration/docker/airflow/Dockerfile }
+    mem_limit: 4g
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - airflow db migrate && airflow pools set spark 2 "Spark Connect slots" && exec airflow standalone
+    depends_on:
+      postgres: { condition: service_healthy }
+    env_file: ./week-2-lakehouse-streaming/docker/pipeline.env
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://shop:shop@postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      ECOM_DBT_PROJECT_DIR: /opt/dbt/ecom
+      PYTHONPATH: /opt/airflow/dags/week3
+    ports: ["8089:8080"]
+    volumes:
+      - ./week-3-modeling-orchestration/dags:/opt/airflow/dags/week3
+      - ./week-3-modeling-orchestration/dbt/ecom:/opt/dbt/ecom
+      - airflow-logs:/opt/airflow/logs
+
+volumes:
+  airflow-logs:

@@ -1,0 +1,48 @@
+name: ecom
+version: "1.0.0"
+config-version: 2
+profile: ecom
+
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  require_certificate_validation: true
+
+vars:
+  session_lookback_hours: 3
+  abandon_minutes: 30
+
+models:
+  ecom:
+    +on_schema_change: append_new_columns
+    +table_type: "{{ 'iceberg' if target.type == 'athena' else none }}"
+    staging:
+      +schema: staging
+      +materialized: view
+      +enabled: "{{ target.type != 'redshift' }}"
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+      +enabled: "{{ target.type != 'redshift' }}"
+    marts:
+      +schema: marts
+      +materialized: table
+      +enabled: "{{ target.type != 'redshift' }}"
+    redshift:
+      +schema: marts
+      +enabled: "{{ target.type == 'redshift' }}"
+
+snapshots:
+  ecom:
+    +schema: snapshots
+    +enabled: "{{ target.type != 'redshift' }}"
+
+seeds:
+  ecom:
+    +schema: reference
+    +enabled: "{{ target.type != 'redshift' }}"

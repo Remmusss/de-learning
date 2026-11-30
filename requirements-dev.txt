@@ -1,0 +1,10 @@
+ruff>=0.8
+pytest>=8.3
+httpx>=0.27
+pre-commit>=4.0
+sqlfluff>=3.2
+chispa>=0.10
+dbt-core~=1.11.0
+dbt-trino~=1.11.0
+dbt-athena~=1.11.0
+dbt-redshift~=1.11.0

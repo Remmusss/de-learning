@@ -1,0 +1,161 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  TF_VERSION: "1.11.4"
+  W1: week-1-source-ingestion
+  W2: week-2-lakehouse-streaming
+  W3: week-3-modeling-orchestration
+  W4: week-4-governance-operations
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          pip install -e $W1/apps/shop-api -e $W1/apps/simulator -e "$W2/pipelines[spark,serving]" \
+            -e $W4/activation -r requirements-dev.txt
+      - run: ruff check $W1 $W2 $W3 $W4
+      - run: ruff format --check $W1 $W2 $W3 $W4
+      - run: pytest
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: python
+    env:
+      COMPOSE: docker compose --project-directory . --env-file .env -f week-1-source-ingestion/docker/compose.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: cp .env.example .env
+      - run: $COMPOSE up -d --build
+      - run: |
+          for i in $(seq 1 60); do curl -sf localhost:8000/health && break; sleep 5; done
+          $COMPOSE exec -T shop-api shop-api seed
+          $COMPOSE exec -T shop-api shop-api register-schemas
+      - run: pip install -e $W1/apps/shop-api -r requirements-dev.txt
+      - run: pytest -m integration $W1/apps/shop-api/tests
+      - if: failure()
+        run: $COMPOSE logs --tail 200
+
+  dbt:
+    runs-on: ubuntu-latest
+    env:
+      DBT_PROFILES_DIR: .
+    defaults:
+      run:
+        working-directory: week-3-modeling-orchestration/dbt/ecom
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install "dbt-core~=1.11.0" "dbt-trino~=1.11.0" "dbt-athena~=1.11.0" "dbt-redshift~=1.11.0"
+      - run: dbt deps
+      - name: parse every target
+        run: |
+          for target in local athena redshift; do
+            DBT_TARGET=$target dbt parse --no-partial-parse
+          done
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: week-1-source-ingestion/apps/shop-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: week-1-source-ingestion/apps/shop-web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack:
+          - week-1-source-ingestion/infra/bootstrap
+          - week-1-source-ingestion/infra/stack
+          - week-2-lakehouse-streaming/infra/stack
+          - week-3-modeling-orchestration/infra/stack
+          - week-4-governance-operations/infra/stack
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false && terraform validate
+        working-directory: ${{ matrix.stack }}
+
+  lint-iac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --init && tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: terraform
+          soft_fail: true
+          output_format: cli
+
+  plan:
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    needs: terraform
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      max-parallel: 1
+      matrix:
+        week: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: plan week ${{ matrix.week }}
+        run: |
+          DIR=$(ls -d week-${{ matrix.week }}-*)/infra/stack
+          cat > "$DIR/ci.auto.tfvars" <<EOF
+          image_tag         = "${{ github.sha }}"
+          alert_email       = "${{ vars.ALERT_EMAIL }}"
+          github_repo       = "${{ github.repository }}"
+          state_bucket      = "${{ vars.TF_STATE_BUCKET }}"
+          state_kms_key_arn = "${{ vars.TF_STATE_KMS_KEY_ARN }}"
+          EOF
+          terraform -chdir="$DIR" init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform -chdir="$DIR" plan -input=false -lock=false -no-color -var-file=dev.tfvars | tee plan.txt
+          { echo "### week ${{ matrix.week }}"; echo '```'; tail -c 30000 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

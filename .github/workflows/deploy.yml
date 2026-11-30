@@ -1,0 +1,108 @@
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      up_to_week:
+        description: Apply the AWS stacks of week 1 up to this week
+        type: choice
+        options: ["1", "2", "3", "4"]
+        default: "1"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.11.4"
+  W1: week-1-source-ingestion
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  deploy:
+    if: vars.AWS_APPLY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: write tfvars for every stack
+        run: |
+          for dir in week-*/infra/stack; do
+            cat > "$dir/ci.auto.tfvars" <<EOF
+          image_tag         = "${IMAGE_TAG}"
+          alert_email       = "${{ vars.ALERT_EMAIL }}"
+          github_repo       = "${{ github.repository }}"
+          state_bucket      = "${{ vars.TF_STATE_BUCKET }}"
+          state_kms_key_arn = "${{ vars.TF_STATE_KMS_KEY_ARN }}"
+          EOF
+            terraform -chdir="$dir" init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          done
+
+      - name: week 1 - image repository
+        run: terraform -chdir=$W1/infra/stack apply -input=false -auto-approve -var-file=dev.tfvars -target=module.source_app.aws_ecr_repository.api
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: week 1 - build and push shop-api
+        run: |
+          REPO=$(terraform -chdir=$W1/infra/stack output -raw ecr_repository_url)
+          docker build -f $W1/apps/shop-api/Dockerfile -t "$REPO:$IMAGE_TAG" .
+          docker push "$REPO:$IMAGE_TAG"
+
+      - name: apply stacks
+        run: |
+          for week in $(seq 1 ${{ inputs.up_to_week }}); do
+            dir=$(ls -d week-$week-*)/infra/stack
+            echo "::group::week $week"
+            terraform -chdir="$dir" apply -input=false -auto-approve -var-file=dev.tfvars
+            echo "::endgroup::"
+          done
+
+      - name: week 1 - wait for ECS rollout and seed catalog
+        run: |
+          out() { terraform -chdir=$W1/infra/stack output -raw "$1"; }
+          aws ecs wait services-stable --cluster "$(out ecs_cluster)" --services "$(out ecs_service)"
+          TASK_ARN=$(aws ecs run-task --cluster "$(out ecs_cluster)" --task-definition "$(out api_task_definition)" \
+            --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$(out api_subnet_ids)],securityGroups=[$(out api_security_group_id)],assignPublicIp=ENABLED}" \
+            --overrides '{"containerOverrides":[{"name":"shop-api","command":["sh","-c","alembic upgrade head && shop-api seed"]}]}' \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "$(out ecs_cluster)" --tasks "$TASK_ARN"
+          aws ecs describe-tasks --cluster "$(out ecs_cluster)" --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' --output text | grep -qx 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: week-1-source-ingestion/apps/shop-web/package-lock.json
+
+      - name: week 1 - publish storefront
+        env:
+          VITE_API_URL: /api
+        run: |
+          out() { terraform -chdir=$W1/infra/stack output -raw "$1"; }
+          (cd $W1/apps/shop-web && npm ci && npm run build)
+          aws s3 sync $W1/apps/shop-web/dist "s3://$(out web_bucket)" --delete \
+            --cache-control "public,max-age=31536000,immutable" --exclude index.html
+          aws s3 cp $W1/apps/shop-web/dist/index.html "s3://$(out web_bucket)/index.html" --cache-control "no-cache"
+          aws cloudfront create-invalidation --distribution-id "$(out cloudfront_distribution_id)" --paths "/index.html"
+
+      - name: smoke test
+        run: |
+          URL=$(terraform -chdir=$W1/infra/stack output -raw shop_url)
+          curl -fsS --retry 10 --retry-delay 15 --retry-all-errors "$URL/api/health"
+          curl -fsS "$URL/api/products?limit=1"
