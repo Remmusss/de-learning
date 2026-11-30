@@ -19,5 +19,5 @@ resource "aws_glue_schema" "clickstream" {
   registry_arn      = aws_glue_registry.this.arn
   data_format       = "AVRO"
   compatibility     = "BACKWARD"
-  schema_definition = file(var.clickstream_schema_path)
+  schema_definition = jsonencode(jsondecode(file(var.clickstream_schema_path)))
 }

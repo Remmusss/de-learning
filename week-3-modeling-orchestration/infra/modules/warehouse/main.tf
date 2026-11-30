@@ -1,12 +1,5 @@
-data "aws_caller_identity" "current" {}
-data "aws_region" "current" {}
-data "aws_partition" "current" {}
-
 locals {
-  count      = var.enabled ? 1 : 0
-  account_id = data.aws_caller_identity.current.account_id
-  region     = data.aws_region.current.region
-  partition  = data.aws_partition.current.partition
+  count = var.enabled ? 1 : 0
 }
 
 data "aws_iam_policy_document" "redshift_assume" {
